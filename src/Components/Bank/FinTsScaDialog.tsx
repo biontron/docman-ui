@@ -144,6 +144,12 @@ const FinTsScaDialog: React.FC<Props> = ({
 		};
 	}, [open, tenantId, bankAccount, bankLabel]);
 
+	const dismiss = () => {
+		runId.current += 1;
+		busyRef.current = false;
+		dialog.current?.close();
+	};
+
 	const submitTan = async (tan: string) => {
 		setError("");
 		setStatus("TAN wird an die Bank übermittelt…");
@@ -155,19 +161,13 @@ const FinTsScaDialog: React.FC<Props> = ({
 		<dialog
 			ref={dialog}
 			className="move-dialog sca-dialog"
-			onCancel={(event) => {
-				if (busyRef.current) {
-					event.preventDefault();
-				}
+			onCancel={() => {
+				runId.current += 1;
+				busyRef.current = false;
 			}}
-			onClose={() => {
-				if (!busyRef.current) {
-					onClose();
-				} else {
-					dialog.current?.showModal();
-				}
-			}}
+			onClose={() => onClose()}
 		>
+			<button type="button" className="dialog-close" aria-label="Schließen" onClick={dismiss}>×</button>
 			<h2>{title}</h2>
 			<p className="sca-account">Konto {bankLabel || bankAccount}</p>
 			<p className="sca-hint">
@@ -187,9 +187,7 @@ const FinTsScaDialog: React.FC<Props> = ({
 				</details>
 			) : null}
 			<div className="move-dialog-actions">
-				<button type="button" disabled={busy} onClick={() => dialog.current?.close()}>
-					{busy ? "Bitte warten…" : "Schließen"}
-				</button>
+				<button type="button" onClick={dismiss}>Schließen</button>
 			</div>
 		</dialog>
 	);

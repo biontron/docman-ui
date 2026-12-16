@@ -30,6 +30,27 @@ type Props = {
 	onFinished?: (ok: boolean) => void;
 };
 
+function hbciFailureText(xml: string): string {
+	const decode = (value: string) => value
+		.replace(/&lt;/g, "<")
+		.replace(/&gt;/g, ">")
+		.replace(/&quot;/g, "\"")
+		.replace(/&apos;/g, "'")
+		.replace(/&amp;/g, "&");
+	const inner = (tag: string) => {
+		const match = xml.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, "i"));
+		if (!match) {
+			return "";
+		}
+		return decode(match[1]).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+	};
+	const text = inner("bank-statement-text") || inner("Error");
+	if (!text) {
+		return "";
+	}
+	return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+}
+
 const OnlineBankingUpdateDialog: React.FC<Props> = ({
 	open,
 	tenantId,
@@ -82,7 +103,18 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 				if (cancelled || runId.current !== current) {
 					return;
 				}
-				setMessages(normalizeHbciMessages(payload));
+				const nextMessages = normalizeHbciMessages(payload).filter((message) => {
+					const stamp = Date.parse(message.timestamp || "");
+					return Number.isNaN(stamp) || (Date.now() - stamp) < 12 * 60 * 1000;
+				});
+				setMessages(nextMessages);
+				const lastText = nextMessages.length > 0 ? (nextMessages[nextMessages.length - 1].text || "").trim() : "";
+				const photoAlreadyAsked = nextMessages.some((message) => message.challenge?.type === "photo" || /PT_PHOTOTAN|photoTAN/i.test(message.text || ""));
+				if (/^NEED_(PASSPHRASE_(LOAD|SAVE)|PT_PIN|USERID)/.test(lastText) || /^PASSPHRASE_(LOAD|SAVE)/.test(lastText) || /^PT_PIN/.test(lastText) || /^USERID/.test(lastText)) {
+					setStatus(photoAlreadyAsked
+						? "Photo-TAN ist übernommen. Die Schlüsseldatei wird geschrieben, danach folgen die Umsätze."
+						: "Zuerst Banking-ID und Passwort aus den Kontodaten. Die Photo-TAN fordert die Bank erst danach an.");
+				}
 			} catch (err) {
 				if (!cancelled && runId.current === current) {
 					setError(err instanceof Error ? err.message : String(err));
@@ -101,8 +133,11 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 				setStatus("SCA erforderlich. Bitte Photo-TAN / TAN freigeben und den Vorgang ggf. erneut starten.");
 				setError("Die Bank verlangt eine starke Kundenauthentifizierung (SCA).");
 			} else if (failed) {
+				const detail = hbciFailureText(xml);
 				setStatus("Online-Update mit Fehler beendet.");
-				setError("Die Bankverbindung konnte nicht vollständig aktualisiert werden.");
+				setError(detail
+					? `Die Bankverbindung konnte nicht vollständig aktualisiert werden. ${detail}`
+					: "Die Bankverbindung konnte nicht vollständig aktualisiert werden.");
 			}
 			return !failed && !sca;
 		};
@@ -147,7 +182,9 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 					finishedRef.current?.(ok);
 					return;
 				}
-				setStatus("Verbindung läuft. photoTAN oder Bank-App bitte hier bestätigen.");
+				setStatus(/already="true"/i.test(startedXml)
+					? "Für dieses Konto läuft der Abruf schon. Die photoTAN für die Umsätze erscheint hier, sobald die Bank sie schickt."
+					: "Verbindung läuft. photoTAN oder Bank-App bitte hier bestätigen.");
 				const deadline = Date.now() + 15 * 60 * 1000;
 				let statusXml = "";
 				for (;;) {
@@ -191,14 +228,17 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 				if (!cancelled && runId.current === current) {
 					const raw = err instanceof Error ? err.message : String(err);
 					const proxy404 = /404/.test(raw) && /nginx|Not Found|Nicht gefunden/i.test(raw);
+					const module405 = /\b405\b/.test(raw);
 					const network = /NetworkError|Failed to fetch|network/i.test(raw);
 					setStatus(proxy404 || network ? "Online-Update abgebrochen (Proxy-Timeout)." : "Online-Update fehlgeschlagen.");
 					setError(
 						proxy404
-							? "nginx hat die lange Verbindung abgebrochen. Mit dem hbci4java-Modul 0.6.14 läuft der Abruf im Hintergrund, die Browser-Anfrage bleibt kurz."
-							: network
-								? "Die Verbindung wurde unterbrochen. FinTS-Meldungen siehe oben."
-								: raw,
+							? "nginx hat die Anfrage mit 404 abgebrochen. phase=start darf den FinTS-Dialog nicht in dieser HTTP-Anfrage ausführen. module_banking.xqm neu laden und hbci4java 0.6.18 einspielen."
+							: module405
+								? "HTTP 405: module_banking.xqm ist nicht geladen. Die neue Datei einspielen, dazu hbci4java 0.6.18, danach eXist neu starten. Banking-ID und Passwort bleiben der erste Schritt, die Photo-TAN der zweite."
+								: network
+									? "Die Verbindung wurde unterbrochen. FinTS-Meldungen siehe oben."
+									: raw,
 					);
 					finishedRef.current?.(false);
 					if (!paypal) {
@@ -224,6 +264,12 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 		};
 	}, [open, tenantId, yearId, bankAccount, bankLabel, kind]);
 
+	const dismiss = () => {
+		runId.current += 1;
+		busyRef.current = false;
+		dialog.current?.close();
+	};
+
 	const submitTan = async (tan: string) => {
 		setError("");
 		setStatus("TAN wird an HBCI+/FinTS übermittelt…");
@@ -235,19 +281,13 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 		<dialog
 			ref={dialog}
 			className="move-dialog sca-dialog"
-			onCancel={(event) => {
-				if (busyRef.current) {
-					event.preventDefault();
-				}
+			onCancel={() => {
+				runId.current += 1;
+				busyRef.current = false;
 			}}
-			onClose={() => {
-				if (!busyRef.current) {
-					onClose();
-				} else {
-					dialog.current?.showModal();
-				}
-			}}
+			onClose={() => onClose()}
 		>
+			<button type="button" className="dialog-close" aria-label="Schließen" onClick={dismiss}>×</button>
 			<h2>{kind === "PayPal" ? "PayPal-Umsätze abrufen" : "Bankverbindung per HBCI+/FinTS aktualisieren"}</h2>
 			<p className="sca-account">Konto {bankLabel || bankAccount}</p>
 			{kind === "PayPal" ? (
@@ -276,9 +316,7 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 				</details>
 			) : null}
 			<div className="move-dialog-actions">
-				<button type="button" disabled={busy} onClick={() => dialog.current?.close()}>
-					{busy ? "Bitte warten…" : "Schließen"}
-				</button>
+				<button type="button" onClick={dismiss}>Schließen</button>
 			</div>
 		</dialog>
 	);

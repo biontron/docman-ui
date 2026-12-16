@@ -106,13 +106,20 @@ const ScaChallengePanel: React.FC<Props> = ({ messages, busy, status, error, onS
 		setTan("");
 	}, [latestChallenge?.type, latestChallenge?.text, latestChallenge?.svgMarkup, latestChallenge?.fallbackBase64]);
 
+	const lastText = messages.length > 0 ? (messages[messages.length - 1].text || "").trim() : "";
+	const credentialsFirst = /^NEED_(PASSPHRASE_(LOAD|SAVE)|PT_PIN|USERID)/.test(lastText);
+	const challengeStamp = latestChallengeIndex >= 0 ? Date.parse(messages[latestChallengeIndex].timestamp || "") : NaN;
+	const challengeIsFresh = Number.isNaN(challengeStamp) || (Date.now() - challengeStamp) < 10 * 60 * 1000;
 	const isDecoupled = latestChallenge?.type === "decoupled"
 		|| messages.some((message) => message.type === "decoupled" || /NEED_PT_DECOUPLED/i.test(message.text || ""));
-	// TAN-Feld nur bei konkreter Challenge (photo/qr/flicker/text) — nicht dauerhaft leer anzeigen.
+	// TAN-Feld erst, wenn die Bank die Challenge geschickt hat. Davor laufen Banking-ID und Passwort.
 	const needsTanInput = Boolean(
-		latestChallenge && ["photo", "qr", "flicker", "text", "challenge"].includes(latestChallenge.type),
+		challengeIsFresh
+		&& !credentialsFirst
+		&& latestChallenge
+		&& ["photo", "qr", "flicker", "text", "challenge"].includes(latestChallenge.type),
 	);
-	const showResponseForm = isDecoupled || needsTanInput;
+	const showResponseForm = (isDecoupled && challengeIsFresh && !credentialsFirst) || needsTanInput;
 
 	const submit = async (event: React.FormEvent) => {
 		event.preventDefault();
@@ -148,6 +155,9 @@ const ScaChallengePanel: React.FC<Props> = ({ messages, busy, status, error, onS
 					))
 				)}
 			</div>
+			{credentialsFirst ? (
+				<p className="sca-hint">Zuerst Banking-ID und Passwort aus den gespeicherten Kontodaten. Die Photo-TAN erscheint hier, sobald die Bank sie anfordert.</p>
+			) : null}
 			{showResponseForm ? (
 				<form className="sca-tan-form" onSubmit={(event) => { void submit(event); }}>
 					{isDecoupled ? (
@@ -160,8 +170,11 @@ const ScaChallengePanel: React.FC<Props> = ({ messages, busy, status, error, onS
 							<input
 								type="text"
 								name="tan"
-								autoComplete="one-time-code"
-								inputMode="numeric"
+								autoComplete="off"
+								autoCapitalize="off"
+								autoCorrect="off"
+								spellCheck={false}
+								inputMode="text"
 								value={tan}
 								onChange={(event) => setTan(event.target.value)}
 								disabled={sending}

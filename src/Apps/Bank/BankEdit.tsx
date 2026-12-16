@@ -309,11 +309,12 @@ const BankEdit: React.FC<{ section?: "connection" | "movements" }> = observer(({
 									{" · Buchungskonto "}
 									<input
 										defaultValue=""
-										placeholder="Nummer"
-										style={{ width: "6rem" }}
+										placeholder="leer oder 0"
+										title="Leer oder 0 lässt das Konto ohne SKR-Buchungskonto."
+										style={{ width: "7rem" }}
 										onBlur={(event) => {
 											const value = event.target.value.trim();
-											if (/^[0-9]+$/.test(value)) {
+											if (/^[0-9]+$/.test(value) && Number(value) > 0) {
 												doc.documentElement.setAttribute("ledgerKto", value);
 											} else {
 												doc.documentElement.removeAttribute("ledgerKto");

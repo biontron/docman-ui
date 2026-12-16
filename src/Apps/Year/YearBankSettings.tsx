@@ -109,13 +109,14 @@ const YearBankSettings: React.FC = observer(() => {
 		}
 		const needsLedger = Boolean(chart && chart.length > 0);
 		const ledgerNumber = ledger.trim();
-		if (needsLedger && !/^[0-9]+$/.test(ledgerNumber)) {
-			const text = "Buchungskontonummer: nur Ziffern.";
+		const skipLedger = ledgerNumber === "" || ledgerNumber === "0";
+		if (needsLedger && !skipLedger && !/^[0-9]+$/.test(ledgerNumber)) {
+			const text = "Buchungskontonummer: nur Ziffern, oder leer bzw. 0 ohne Buchungsrahmen.";
 			reportError(text);
 			setNotice(text);
 			return;
 		}
-		if (needsLedger && chart!.includes(ledgerNumber)) {
+		if (needsLedger && !skipLedger && chart!.includes(ledgerNumber)) {
 			const text = `Buchungskonto ${ledgerNumber} ist schon vergeben.`;
 			reportError(text);
 			setNotice(text);
@@ -124,7 +125,7 @@ const YearBankSettings: React.FC = observer(() => {
 		setBusy(true);
 		setNotice("");
 		try {
-			const ledgerAttr = needsLedger ? ` ledgerKto="${escapeXml(ledgerNumber)}"` : "";
+			const ledgerAttr = needsLedger && !skipLedger ? ` ledgerKto="${escapeXml(ledgerNumber)}"` : "";
 			await api.postRawXml(
 				`/xml/tenants/${encodeURIComponent(tenantId)}/years/${yearId}/banks`,
 				`<BankAccount kto="${escapeXml(id)}" kind="${kind}"${ledgerAttr}><BankAccountDetail><BankName>${escapeXml(label)}</BankName><AccountName>${escapeXml(label)}</AccountName><AccountNick>${escapeXml(label)}</AccountNick><KTNR/><BLZ/><IBAN/><BIC/><CurrencyUnit>EUR</CurrencyUnit><Notes/></BankAccountDetail><Accountings saldoInitAmount="0"/></BankAccount>`,
@@ -260,6 +261,8 @@ const YearBankSettings: React.FC = observer(() => {
 							<input
 								value={ledger}
 								disabled={busy}
+								placeholder="leer oder 0 ohne Buchungsrahmen"
+								title="Leer oder 0 legt kein SKR-Buchungskonto an."
 								onChange={(event) => setLedger(event.target.value)}
 							/>
 						</label>

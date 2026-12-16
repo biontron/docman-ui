@@ -2309,8 +2309,23 @@ table.mail-list > tbody > tr.mail-batch-error > td {
 }
 
 .sca-dialog {
+	position: relative;
 	min-width: min(36rem, 94vw);
 	max-width: 42rem;
+	padding-right: 2.5rem;
+}
+
+.dialog-close {
+	position: absolute;
+	top: 0.35rem;
+	right: 0.45rem;
+	border: 0;
+	background: transparent;
+	color: #222;
+	font-size: 1.6rem;
+	line-height: 1;
+	cursor: pointer;
+	padding: 0.1rem 0.35rem;
 }
 
 .sca-account {
