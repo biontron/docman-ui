@@ -17,8 +17,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
 	challengeLabel,
+	deriveHbciProgress,
 	HbciPollMessage,
 	ParsedHbciChallenge,
+	stepLabel,
+	summarizeFinTsResult,
 } from "../../lib/hbciChallenge";
 
 function ChallengeMedia({ challenge }: { challenge: ParsedHbciChallenge }) {
@@ -54,44 +57,48 @@ function ChallengeMedia({ challenge }: { challenge: ParsedHbciChallenge }) {
 	return null;
 }
 
-function ChallengeBlock({ message, showMedia }: { message: HbciPollMessage; showMedia: boolean }) {
-	const challenge = message.challenge;
-	if (!challenge) {
-		return (
-			<div className="tan-block">
-				{message.timestamp ? <div className="hbci-ts">{message.timestamp}</div> : null}
-				<pre className="hbci-plain">{message.text || "(leer)"}</pre>
-			</div>
-		);
+function challengeKey(message: HbciPollMessage | undefined): string {
+	if (!message?.challenge) {
+		return "";
 	}
-	return (
-		<div className="tan-block">
-			{message.timestamp ? <div className="hbci-ts">{message.timestamp}</div> : null}
-			<strong>{challengeLabel(challenge.type)}</strong>
-			{challenge.type === "decoupled" ? (
-				<p className="tan-instruction">
-					Bitte in der Bank-App freigeben. Die App zeigt oft nur „Freigeben?“, ohne den Vorgang. Danach hier auf „In der App freigegeben“ klicken.
-				</p>
-			) : challenge.text ? (
-				<p className="tan-instruction">{challenge.text}</p>
-			) : null}
-			{showMedia ? <ChallengeMedia challenge={challenge} /> : null}
-			{challenge.hhduc ? <div className="tan-hhduc">HHD: {challenge.hhduc}</div> : null}
-		</div>
-	);
+	return `${message.timestamp}|${message.challenge.type}|${message.challenge.text}|${message.challenge.svgMarkup}|${message.challenge.fallbackBase64}`;
+}
+
+function stateLabel(state: string): string {
+	switch (state) {
+		case "laeuft":
+			return "läuft";
+		case "erledigt":
+			return "erledigt";
+		case "fehlgeschlagen":
+			return "fehlgeschlagen";
+		default:
+			return "wartend";
+	}
 }
 
 type Props = {
 	messages: HbciPollMessage[];
 	busy: boolean;
-	status: string;
 	error: string;
+	resultXml?: string;
+	resultText?: string;
+	paypal?: boolean;
 	onSubmitTan: (tan: string) => Promise<void> | void;
 };
 
-const ScaChallengePanel: React.FC<Props> = ({ messages, busy, status, error, onSubmitTan }) => {
+const ScaChallengePanel: React.FC<Props> = ({
+	messages,
+	busy,
+	error,
+	resultXml,
+	resultText,
+	paypal,
+	onSubmitTan,
+}) => {
 	const [tan, setTan] = useState("");
 	const [sending, setSending] = useState(false);
+	const [answeredKey, setAnsweredKey] = useState("");
 	const latestChallengeIndex = useMemo(() => {
 		for (let i = messages.length - 1; i >= 0; i -= 1) {
 			if (messages[i].challenge) {
@@ -100,26 +107,67 @@ const ScaChallengePanel: React.FC<Props> = ({ messages, busy, status, error, onS
 		}
 		return -1;
 	}, [messages]);
-	const latestChallenge = latestChallengeIndex >= 0 ? messages[latestChallengeIndex].challenge || null : null;
+	const latestChallengeMessage = latestChallengeIndex >= 0 ? messages[latestChallengeIndex] : undefined;
+	const latestChallenge = latestChallengeMessage?.challenge || null;
+	const openKey = challengeKey(latestChallengeMessage);
+	const finishedXml = !busy && resultXml && !/<started\b/i.test(resultXml) && !/state="running"/i.test(resultXml)
+		? resultXml
+		: "";
+	const summary = finishedXml ? summarizeFinTsResult(finishedXml, Boolean(paypal)) : null;
+	const panelError = error || (summary && !summary.ok ? summary.text : "");
+	const panelResult = resultText || (summary?.ok ? summary.text : "");
+	const progress = useMemo(
+		() => deriveHbciProgress(messages, { busy, error: panelError, resultText: panelResult, paypal }),
+		[messages, busy, panelError, panelResult, paypal],
+	);
+	const technical = messages.filter((message) => !message.step);
 
 	useEffect(() => {
 		setTan("");
-	}, [latestChallenge?.type, latestChallenge?.text, latestChallenge?.svgMarkup, latestChallenge?.fallbackBase64]);
+	}, [openKey]);
 
-	const lastText = messages.length > 0 ? (messages[messages.length - 1].text || "").trim() : "";
-	const credentialsFirst = /^NEED_(PASSPHRASE_(LOAD|SAVE)|PT_PIN|USERID)/.test(lastText);
 	const challengeStamp = latestChallengeIndex >= 0 ? Date.parse(messages[latestChallengeIndex].timestamp || "") : NaN;
 	const challengeIsFresh = Number.isNaN(challengeStamp) || (Date.now() - challengeStamp) < 10 * 60 * 1000;
 	const isDecoupled = latestChallenge?.type === "decoupled"
 		|| messages.some((message) => message.type === "decoupled" || /NEED_PT_DECOUPLED/i.test(message.text || ""));
-	// TAN-Feld erst, wenn die Bank die Challenge geschickt hat. Davor laufen Banking-ID und Passwort.
+	const freigabeDone = progress.steps.some((item) => item.name === "freigabe" && item.state === "erledigt");
+	const dialogClosing = progress.steps.some((item) => item.name === "ende" && (item.state === "laeuft" || item.state === "erledigt"));
+	const tanSubmitted = Boolean(openKey && openKey === answeredKey);
+	const freigabeFailed = progress.steps.some((item) => item.name === "freigabe" && item.state === "fehlgeschlagen");
+	const challengeOpen = Boolean(
+		!paypal
+		&& challengeIsFresh
+		&& latestChallenge
+		&& openKey
+		&& !tanSubmitted
+		&& !freigabeDone
+		&& !freigabeFailed
+		&& !dialogClosing
+		&& !panelError
+		&& !panelResult,
+	);
+	const showChallenge = challengeOpen;
 	const needsTanInput = Boolean(
-		challengeIsFresh
-		&& !credentialsFirst
+		challengeOpen
 		&& latestChallenge
 		&& ["photo", "qr", "flicker", "text", "challenge"].includes(latestChallenge.type),
 	);
-	const showResponseForm = (isDecoupled && challengeIsFresh && !credentialsFirst) || needsTanInput;
+	const showResponseForm = (isDecoupled && challengeOpen) || needsTanInput;
+	const waitingForBank = Boolean(tanSubmitted && busy && !freigabeFailed && !dialogClosing && !panelResult);
+	const waitingForChallenge = Boolean(
+		!paypal
+		&& busy
+		&& !latestChallenge
+		&& !waitingForBank
+		&& !freigabeDone
+		&& !freigabeFailed
+		&& !dialogClosing
+		&& !panelError
+		&& !panelResult
+		&& progress.steps.some((item) => item.name === "freigabe" && item.state === "laeuft"),
+	);
+	const secondChallenge = latestChallengeIndex >= 0
+		&& messages.slice(0, latestChallengeIndex).some((message) => Boolean(message.challenge));
 
 	const submit = async (event: React.FormEvent) => {
 		event.preventDefault();
@@ -133,6 +181,7 @@ const ScaChallengePanel: React.FC<Props> = ({ messages, busy, status, error, onS
 		try {
 			await onSubmitTan(isDecoupled ? (tan.trim() || "OK") : tan.trim());
 			setTan("");
+			setAnsweredKey(openKey);
 		} finally {
 			setSending(false);
 		}
@@ -140,23 +189,35 @@ const ScaChallengePanel: React.FC<Props> = ({ messages, busy, status, error, onS
 
 	return (
 		<div className="sca-panel">
-			{status ? <p className="sca-status">{status}</p> : null}
-			{error ? <p className="sca-error">{error}</p> : null}
-			<div className="hbci-message-container" aria-live="polite">
-				{messages.length === 0 ? (
-					<p className="hbci-empty">{busy ? "Warte auf HBCI+/FinTS-Meldungen…" : "Aktuell keine neuen HBCI+/FinTS-Nachrichten"}</p>
-				) : (
-					messages.map((message, index) => (
-						<ChallengeBlock
-							key={`${message.nr}-${message.timestamp}`}
-							message={message}
-							showMedia={index === latestChallengeIndex}
-						/>
-					))
-				)}
-			</div>
-			{credentialsFirst ? (
-				<p className="sca-hint">Zuerst Banking-ID und Passwort aus den gespeicherten Kontodaten. Die Photo-TAN erscheint hier, sobald die Bank sie anfordert.</p>
+			<p className={panelError ? "sca-current sca-error" : "sca-current"}>{progress.current}</p>
+			<ol className="sca-steps">
+				{progress.steps.map((item) => (
+					<li key={item.name} className={`sca-step sca-step-${item.state}`}>
+						<strong>{stepLabel(item.name)} · {stateLabel(item.state)}</strong>
+						<span>{item.text}</span>
+					</li>
+				))}
+			</ol>
+			{showChallenge && latestChallenge ? (
+				<div className="tan-block">
+					<strong>{challengeLabel(latestChallenge.type)}</strong>
+					{secondChallenge ? (
+						<p className="tan-instruction">Die Bank verlangt die Freigabe für den Umsatzabruf.</p>
+					) : null}
+					{latestChallenge.type === "decoupled" ? (
+						<p className="tan-instruction">
+							Bitte in der Bank-App freigeben. Die App zeigt oft nur „Freigeben?“, ohne den Vorgang. Danach hier auf „In der App freigegeben“ klicken.
+						</p>
+					) : latestChallenge.text ? (
+						<p className="tan-instruction">{latestChallenge.text}</p>
+					) : null}
+					<ChallengeMedia challenge={latestChallenge} />
+					{latestChallenge.hhduc ? <div className="tan-hhduc">HHD: {latestChallenge.hhduc}</div> : null}
+				</div>
+			) : waitingForBank ? (
+				<p className="tan-instruction">Die TAN ist gesendet. Die Bank prüft die Freigabe.</p>
+			) : waitingForChallenge ? (
+				<p className="tan-instruction">Die Bank hat die Freigabe verlangt. Grafik und Eingabefeld erscheinen, sobald die Challenge angekommen ist.</p>
 			) : null}
 			{showResponseForm ? (
 				<form className="sca-tan-form" onSubmit={(event) => { void submit(event); }}>
@@ -188,6 +249,22 @@ const ScaChallengePanel: React.FC<Props> = ({ messages, busy, status, error, onS
 						</button>
 					</div>
 				</form>
+			) : null}
+			{technical.length > 0 || resultXml ? (
+				<details className="sca-result">
+					<summary>Technische Details</summary>
+					{technical.length > 0 ? (
+						<div className="hbci-message-container">
+							{technical.map((message) => (
+								<div className="tan-block" key={`${message.nr}-${message.timestamp}`}>
+									{message.timestamp ? <div className="hbci-ts">{message.timestamp}</div> : null}
+									<pre className="hbci-plain">{message.text || "(leer)"}</pre>
+								</div>
+							))}
+						</div>
+					) : null}
+					{resultXml ? <pre>{resultXml}</pre> : null}
+				</details>
 			) : null}
 		</div>
 	);

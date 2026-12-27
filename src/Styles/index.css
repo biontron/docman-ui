@@ -2334,8 +2334,13 @@ table.mail-list > tbody > tr.mail-batch-error > td {
 }
 
 .sca-hint,
-.sca-status {
+.sca-status,
+.sca-current {
 	margin: 0 0 0.75rem;
+}
+
+.sca-current {
+	font-weight: 700;
 }
 
 .sca-error {
@@ -2347,6 +2352,38 @@ table.mail-list > tbody > tr.mail-batch-error > td {
 	display: flex;
 	flex-direction: column;
 	gap: 0.75rem;
+}
+
+.sca-steps {
+	margin: 0;
+	padding: 0.45rem 0.45rem 0.45rem 1.6rem;
+	border: 1px solid #444;
+	background: #f7f7f7;
+}
+
+.sca-step {
+	margin: 0.25rem 0;
+}
+
+.sca-step span {
+	display: block;
+	font-weight: 400;
+}
+
+.sca-step-laeuft strong {
+	color: #0b4f8a;
+}
+
+.sca-step-erledigt strong {
+	color: #1d6b2a;
+}
+
+.sca-step-fehlgeschlagen strong {
+	color: #a40000;
+}
+
+.sca-step-wartend strong {
+	color: #6a5a00;
 }
 
 .hbci-message-container {

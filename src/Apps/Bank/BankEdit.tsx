@@ -702,8 +702,8 @@ const BankEdit: React.FC<{ section?: "connection" | "movements" }> = observer(({
 									<ScaChallengePanel
 										messages={probeMessages}
 										busy={probing}
-										status={probeStatus}
-										error={probeError}
+										error={probeError || (!probing && probeStatus && probeStatus !== "FinTS-Probe erfolgreich." && !/Probe läuft|TAN wird|TAN gesendet/.test(probeStatus) ? probeStatus : "")}
+										resultText={!probing && probeStatus === "FinTS-Probe erfolgreich." ? probeStatus : ""}
 										onSubmitTan={submitProbeTan}
 									/>
 								</div>

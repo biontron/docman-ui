@@ -7,7 +7,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import api from "../../lib/api";
-import { HbciPollMessage, normalizeHbciMessages } from "../../lib/hbciChallenge";
+import { HbciPollMessage, normalizeHbciMessages, summarizeFinTsResult } from "../../lib/hbciChallenge";
 import ScaChallengePanel from "./ScaChallengePanel";
 
 export type FinTsActionOutcome = "ok" | "sca" | "failed";
@@ -44,7 +44,6 @@ const FinTsScaDialog: React.FC<Props> = ({
 	bankAccount,
 	bankLabel,
 	title,
-	hint,
 	runAction,
 	onClose,
 	onFinished,
@@ -52,7 +51,6 @@ const FinTsScaDialog: React.FC<Props> = ({
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [messages, setMessages] = useState<HbciPollMessage[]>([]);
 	const [busy, setBusy] = useState(false);
-	const [status, setStatus] = useState("");
 	const [error, setError] = useState("");
 	const [resultXml, setResultXml] = useState("");
 	const runId = useRef(0);
@@ -85,7 +83,6 @@ const FinTsScaDialog: React.FC<Props> = ({
 		setError("");
 		setResultXml("");
 		setBusy(true);
-		setStatus(`Bankaktion für Konto ${bankLabel || bankAccount} wird gestartet…`);
 
 		const poll = async () => {
 			try {
@@ -93,7 +90,8 @@ const FinTsScaDialog: React.FC<Props> = ({
 				if (cancelled || runId.current !== current) {
 					return;
 				}
-				setMessages(normalizeHbciMessages(payload));
+				const nextMessages = normalizeHbciMessages(payload);
+				setMessages(nextMessages);
 			} catch (err) {
 				if (!cancelled && runId.current === current) {
 					setError(err instanceof Error ? err.message : String(err));
@@ -112,20 +110,17 @@ const FinTsScaDialog: React.FC<Props> = ({
 				}
 				setResultXml(xml);
 				const outcome = classifyResult(xml);
+				const summary = summarizeFinTsResult(xml);
 				if (outcome === "sca") {
-					setStatus("Freigabe erforderlich. Bitte photoTAN/QR prüfen, TAN eingeben und ggf. erneut senden.");
-					setError("Die Bank verlangt eine Freigabe (starke Kundenauthentifizierung).");
+					setError("Die Bank verlangt eine Freigabe.");
 				} else if (outcome === "failed") {
-					setStatus("Bankaktion mit Fehler beendet.");
-					setError("Die Bankaktion konnte nicht ausgeführt werden.");
+					setError(summary.text);
 				} else {
-					setStatus("Bankaktion abgeschlossen.");
 					setError("");
 				}
 				finishedRef.current?.(outcome, xml);
 			} catch (err) {
 				if (!cancelled && runId.current === current) {
-					setStatus("Bankaktion fehlgeschlagen.");
 					setError(err instanceof Error ? err.message : String(err));
 					finishedRef.current?.("failed", "");
 				}
@@ -152,9 +147,7 @@ const FinTsScaDialog: React.FC<Props> = ({
 
 	const submitTan = async (tan: string) => {
 		setError("");
-		setStatus("TAN wird an die Bank übermittelt…");
 		await api.submitHbciTan(tenantId, bankAccount, tan);
-		setStatus("TAN gesendet. Warte auf Fortsetzung…");
 	};
 
 	return (
@@ -170,22 +163,13 @@ const FinTsScaDialog: React.FC<Props> = ({
 			<button type="button" className="dialog-close" aria-label="Schließen" onClick={dismiss}>×</button>
 			<h2>{title}</h2>
 			<p className="sca-account">Konto {bankLabel || bankAccount}</p>
-			<p className="sca-hint">
-				{hint || "Bei photoTAN, QR-TAN oder chipTAN erscheint die Challenge hier. Danach TAN eingeben."}
-			</p>
 			<ScaChallengePanel
 				messages={messages}
 				busy={busy}
-				status={status}
 				error={error}
+				resultXml={resultXml}
 				onSubmitTan={submitTan}
 			/>
-			{resultXml ? (
-				<details className="sca-result">
-					<summary>Server-Antwort</summary>
-					<pre>{resultXml}</pre>
-				</details>
-			) : null}
 			<div className="move-dialog-actions">
 				<button type="button" onClick={dismiss}>Schließen</button>
 			</div>

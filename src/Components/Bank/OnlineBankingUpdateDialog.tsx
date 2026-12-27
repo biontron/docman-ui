@@ -16,7 +16,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import api from "../../lib/api";
-import { HbciPollMessage, normalizeHbciMessages } from "../../lib/hbciChallenge";
+import { HbciPollMessage, normalizeHbciMessages, summarizeFinTsResult } from "../../lib/hbciChallenge";
 import ScaChallengePanel from "./ScaChallengePanel";
 
 type Props = {
@@ -29,27 +29,6 @@ type Props = {
 	onClose: () => void;
 	onFinished?: (ok: boolean) => void;
 };
-
-function hbciFailureText(xml: string): string {
-	const decode = (value: string) => value
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, "\"")
-		.replace(/&apos;/g, "'")
-		.replace(/&amp;/g, "&");
-	const inner = (tag: string) => {
-		const match = xml.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, "i"));
-		if (!match) {
-			return "";
-		}
-		return decode(match[1]).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-	};
-	const text = inner("bank-statement-text") || inner("Error");
-	if (!text) {
-		return "";
-	}
-	return text.length > 600 ? `${text.slice(0, 600)}…` : text;
-}
 
 const OnlineBankingUpdateDialog: React.FC<Props> = ({
 	open,
@@ -64,7 +43,6 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [messages, setMessages] = useState<HbciPollMessage[]>([]);
 	const [busy, setBusy] = useState(false);
-	const [status, setStatus] = useState("");
 	const [error, setError] = useState("");
 	const [resultXml, setResultXml] = useState("");
 	const runId = useRef(0);
@@ -95,7 +73,6 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 		setError("");
 		setResultXml("");
 		setBusy(true);
-		setStatus(`Onlinebanking für Konto ${bankLabel || bankAccount} wird gestartet…`);
 
 		const poll = async () => {
 			try {
@@ -108,13 +85,6 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 					return Number.isNaN(stamp) || (Date.now() - stamp) < 12 * 60 * 1000;
 				});
 				setMessages(nextMessages);
-				const lastText = nextMessages.length > 0 ? (nextMessages[nextMessages.length - 1].text || "").trim() : "";
-				const photoAlreadyAsked = nextMessages.some((message) => message.challenge?.type === "photo" || /PT_PHOTOTAN|photoTAN/i.test(message.text || ""));
-				if (/^NEED_(PASSPHRASE_(LOAD|SAVE)|PT_PIN|USERID)/.test(lastText) || /^PASSPHRASE_(LOAD|SAVE)/.test(lastText) || /^PT_PIN/.test(lastText) || /^USERID/.test(lastText)) {
-					setStatus(photoAlreadyAsked
-						? "Photo-TAN ist übernommen. Die Schlüsseldatei wird geschrieben, danach folgen die Umsätze."
-						: "Zuerst Banking-ID und Passwort aus den Kontodaten. Die Photo-TAN fordert die Bank erst danach an.");
-				}
 			} catch (err) {
 				if (!cancelled && runId.current === current) {
 					setError(err instanceof Error ? err.message : String(err));
@@ -127,19 +97,13 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 		const timer = paypal ? 0 : window.setInterval(() => { void poll(); }, 1000);
 
 		const explain = (xml: string): boolean => {
-			const sca = /SCA_REQUIRED/i.test(xml);
-			const failed = /<error[\s>]/i.test(xml) && !sca;
-			if (sca) {
-				setStatus("SCA erforderlich. Bitte Photo-TAN / TAN freigeben und den Vorgang ggf. erneut starten.");
-				setError("Die Bank verlangt eine starke Kundenauthentifizierung (SCA).");
-			} else if (failed) {
-				const detail = hbciFailureText(xml);
-				setStatus("Online-Update mit Fehler beendet.");
-				setError(detail
-					? `Die Bankverbindung konnte nicht vollständig aktualisiert werden. ${detail}`
-					: "Die Bankverbindung konnte nicht vollständig aktualisiert werden.");
+			const summary = summarizeFinTsResult(xml, paypal);
+			if (summary.ok) {
+				setError("");
+			} else {
+				setError(summary.text);
 			}
-			return !failed && !sca;
+			return summary.ok;
 		};
 
 		const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -147,7 +111,13 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 		void (async () => {
 			try {
 				if (paypal) {
-					setStatus("PayPal-Umsätze werden abgerufen…");
+					setMessages([{
+						nr: 1,
+						timestamp: new Date().toISOString().slice(0, 19),
+						type: "step",
+						text: "<Step name=\"paypal\" state=\"laeuft\">PayPal-Umsätze werden abgerufen.</Step>",
+						step: { name: "paypal", state: "laeuft", text: "PayPal-Umsätze werden abgerufen." },
+					}]);
 					const xml = await api.onlineUpdateBank(tenantId, Number(yearId), bankAccount, {
 						importTransactions: true,
 						phase: "all",
@@ -157,14 +127,22 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 					}
 					setResultXml(xml);
 					const ok = explain(xml);
-					if (ok) {
-						setStatus("PayPal-Abruf abgeschlossen.");
-						setError("");
-					}
+					setMessages([{
+						nr: 1,
+						timestamp: new Date().toISOString().slice(0, 19),
+						type: "step",
+						text: ok
+							? "<Step name=\"paypal\" state=\"erledigt\">PayPal-Umsätze sind abgerufen.</Step>"
+							: "<Step name=\"paypal\" state=\"fehlgeschlagen\">Der PayPal-Abruf ist fehlgeschlagen.</Step>",
+						step: {
+							name: "paypal",
+							state: ok ? "erledigt" : "fehlgeschlagen",
+							text: ok ? "PayPal-Umsätze sind abgerufen." : "Der PayPal-Abruf ist fehlgeschlagen.",
+						},
+					}]);
 					finishedRef.current?.(ok);
 					return;
 				}
-				setStatus("Anmeldung bei der Bank. photoTAN oder Bank-App bitte hier bestätigen.");
 				const startedXml = await api.onlineUpdateBank(tenantId, Number(yearId), bankAccount, {
 					importTransactions: true,
 					phase: "start",
@@ -175,16 +153,9 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 				setResultXml(startedXml);
 				if (!/<started\b/i.test(startedXml)) {
 					const ok = explain(startedXml);
-					if (ok) {
-						setStatus("Online-Update abgeschlossen.");
-						setError("");
-					}
 					finishedRef.current?.(ok);
 					return;
 				}
-				setStatus(/already="true"/i.test(startedXml)
-					? "Für dieses Konto läuft der Abruf schon. Die photoTAN für die Umsätze erscheint hier, sobald die Bank sie schickt."
-					: "Verbindung läuft. photoTAN oder Bank-App bitte hier bestätigen.");
 				const deadline = Date.now() + 15 * 60 * 1000;
 				let statusXml = "";
 				for (;;) {
@@ -192,7 +163,6 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 						return;
 					}
 					if (Date.now() > deadline) {
-						setStatus("Online-Update abgebrochen (Zeit überschritten).");
 						setError("Der Abruf hat nach 15 Minuten kein Ergebnis geliefert.");
 						finishedRef.current?.(false);
 						return;
@@ -205,7 +175,6 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 						return;
 					}
 					if (/state="absent"/i.test(statusXml)) {
-						setStatus("Online-Update fehlgeschlagen.");
 						setError("Kein laufender FinTS-Abruf.");
 						setResultXml(statusXml);
 						finishedRef.current?.(false);
@@ -219,10 +188,6 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 				}
 				setResultXml(statusXml);
 				const ok = explain(statusXml);
-				if (ok) {
-					setStatus("Online-Update abgeschlossen.");
-					setError("");
-				}
 				finishedRef.current?.(ok);
 			} catch (err) {
 				if (!cancelled && runId.current === current) {
@@ -230,12 +195,11 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 					const proxy404 = /404/.test(raw) && /nginx|Not Found|Nicht gefunden/i.test(raw);
 					const module405 = /\b405\b/.test(raw);
 					const network = /NetworkError|Failed to fetch|network/i.test(raw);
-					setStatus(proxy404 || network ? "Online-Update abgebrochen (Proxy-Timeout)." : "Online-Update fehlgeschlagen.");
 					setError(
 						proxy404
-							? "nginx hat die Anfrage mit 404 abgebrochen. phase=start darf den FinTS-Dialog nicht in dieser HTTP-Anfrage ausführen. module_banking.xqm neu laden und hbci4java 0.6.18 einspielen."
+							? "nginx hat die Anfrage mit 404 abgebrochen. phase=start darf den FinTS-Dialog nicht in dieser HTTP-Anfrage ausführen. module_banking.xqm neu laden und hbci4java 0.6.20 einspielen."
 							: module405
-								? "HTTP 405: module_banking.xqm ist nicht geladen. Die neue Datei einspielen, dazu hbci4java 0.6.18, danach eXist neu starten. Banking-ID und Passwort bleiben der erste Schritt, die Photo-TAN der zweite."
+								? "HTTP 405: module_banking.xqm ist nicht geladen. Die neue Datei einspielen, dazu hbci4java 0.6.20, danach eXist neu starten. Banking-ID und Passwort bleiben der erste Schritt, die Photo-TAN der zweite."
 								: network
 									? "Die Verbindung wurde unterbrochen. FinTS-Meldungen siehe oben."
 									: raw,
@@ -272,9 +236,7 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 
 	const submitTan = async (tan: string) => {
 		setError("");
-		setStatus("TAN wird an HBCI+/FinTS übermittelt…");
 		await api.submitHbciTan(tenantId, bankAccount, tan);
-		setStatus("TAN gesendet. Warte auf Fortsetzung der Bank-Session…");
 	};
 
 	return (
@@ -290,31 +252,14 @@ const OnlineBankingUpdateDialog: React.FC<Props> = ({
 			<button type="button" className="dialog-close" aria-label="Schließen" onClick={dismiss}>×</button>
 			<h2>{kind === "PayPal" ? "PayPal-Umsätze abrufen" : "Bankverbindung per HBCI+/FinTS aktualisieren"}</h2>
 			<p className="sca-account">Konto {bankLabel || bankAccount}</p>
-			{kind === "PayPal" ? (
-				<p className="sca-hint">Der Abruf holt abgeschlossene PayPal-Umsätze. Es gibt keine TAN-Freigabe.</p>
-			) : (
-				<p className="sca-hint">
-					FinTS-Meldungen erscheinen unten. TAN-/App-Freigabe nur, wenn die Bank eine Challenge schickt (Photo-TAN, chipTAN, App).
-					Große historyDays (&gt; 90) führen oft zu Timeouts.
-				</p>
-			)}
-			{kind === "PayPal" ? (
-				<p className="tenant-display-note">{error || status}</p>
-			) : (
-				<ScaChallengePanel
-					messages={messages}
-					busy={busy}
-					status={status}
-					error={error}
-					onSubmitTan={submitTan}
-				/>
-			)}
-			{resultXml ? (
-				<details className="sca-result">
-					<summary>Server-Antwort</summary>
-					<pre>{resultXml}</pre>
-				</details>
-			) : null}
+			<ScaChallengePanel
+				messages={messages}
+				busy={busy}
+				error={error}
+				resultXml={resultXml}
+				paypal={kind === "PayPal"}
+				onSubmitTan={submitTan}
+			/>
 			<div className="move-dialog-actions">
 				<button type="button" onClick={dismiss}>Schließen</button>
 			</div>
